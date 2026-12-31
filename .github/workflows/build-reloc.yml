@@ -2,6 +2,12 @@ name: Build Reloc IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS 构建环境
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26]
   push:
     branches: [main]
     paths:
@@ -14,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: 读取本仓库
@@ -29,6 +35,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "Source: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          fi
           xcodebuild -version
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           mkdir -p Reloc/Resources/MFi
