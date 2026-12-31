@@ -1,0 +1,83 @@
+name: Build Reloc IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-reloc.yml'
+      - 'Reloc/**'
+      - 'project.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: 读取本仓库
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 生成工程并编译 iPhone 和 iPad 真机版
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          echo "Source: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          mkdir -p Reloc/Resources/MFi
+          if [[ -n "$(find Reloc -iname '*.pk8' -o -iname '*.p7b')" ]]; then
+            echo "::error::源码中含有凭据，已停止打包。请勿将 MFi 凭据提交到仓库。"
+            exit 1
+          fi
+          xcodegen generate
+          xcodebuild build -project Reloc.xcodeproj -scheme Reloc \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO
+
+      - name: 打包并检查 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
+          test -x "$app/Reloc"
+          lipo -verify_arch arm64 "$app/Reloc"
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          test "$bundle" = dev.reloc.ios
+          stage=$(mktemp -d "$RUNNER_TEMP/reloc.XXXXXXXX")
+          mkdir "$stage/Payload"
+          ditto "$app" "$stage/Payload/Reloc.app"
+          cd "$stage"
+          ipa="$GITHUB_WORKSPACE/Reloc-unsigned.ipa"
+          zip -qry "$ipa" Payload
+          unzip -tq "$ipa"
+          python3 - "$ipa" <<'PY'
+          from zipfile import ZipFile
+          import sys
+          with ZipFile(sys.argv[1]) as archive:
+              for name in ('Payload/Reloc.app/Info.plist', 'Payload/Reloc.app/Reloc'):
+                  if archive.getinfo(name).file_size == 0:
+                      sys.exit('Empty file: ' + name)
+              if any(n.lower().endswith(('.p7b', '.pk8')) for n in archive.namelist()):
+                  sys.exit('Refusing to upload MFi credentials')
+          PY
+          {
+            echo '### Reloc · 未签名测试版'
+            echo '安装前须自行签名。本包不含 MFi-v3 凭据，无法使用虚拟外设定位。'
+            echo
+            echo "SHA-256: $(shasum -a 256 "$ipa" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 保存未签名 IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: Reloc-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
