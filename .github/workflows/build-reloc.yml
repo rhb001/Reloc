@@ -13,7 +13,7 @@ on:
     paths:
       - '.github/workflows/build-reloc.yml'
       - 'Reloc/**'
-      - 'project.yml'
+      - 'Reloc.xcodeproj/**'
 
 permissions:
   contents: read
@@ -28,10 +28,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 生成工程并编译 iPhone 和 iPad 真机版
+      - name: 编译 iPhone 和 iPad 真机版
         shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           set -euo pipefail
           echo "Source: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
@@ -39,13 +37,11 @@ jobs:
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
           xcodebuild -version
-          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           mkdir -p Reloc/Resources/MFi
           if [[ -n "$(find Reloc -iname '*.pk8' -o -iname '*.p7b')" ]]; then
             echo "::error::源码中含有凭据，已停止打包。请勿将 MFi 凭据提交到仓库。"
             exit 1
           fi
-          xcodegen generate
           xcodebuild build -project Reloc.xcodeproj -scheme Reloc \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO
@@ -56,7 +52,7 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
           test -x "$app/Reloc"
-          lipo -verify_arch arm64 "$app/Reloc"
+          lipo -archs "$app/Reloc" | grep -w arm64
           bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
           test "$bundle" = dev.reloc.ios
           stage=$(mktemp -d "$RUNNER_TEMP/reloc.XXXXXXXX")
